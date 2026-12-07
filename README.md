@@ -188,6 +188,29 @@ five attached references, 12 MB per image, 16,000 bytes per prompt, 8 MB per cha
 JSON file, one active worker, eight waiting slots. There is no automatic media
 deletion, disk quota, scheduling service, or automatic startup in this version.
 
+## Hosted video studio
+
+Build the studio image with `docker build -f video/Dockerfile -t creative-desk .`.
+The image includes Codex CLI, the local Whisper model, and FFmpeg. Run it with a
+private volume at `/var/lib/creative-desk` owned by UID 10001. The volume holds the
+shared passcode, projects, and the studio’s dedicated Codex login.
+
+For a path such as `/creative-desk/`, set `POCKET_COOKIE_PATH` to that path and
+configure the HTTPS proxy to strip the prefix. Set `POCKET_PUBLIC_ORIGIN` to the
+HTTPS origin without the path. For a private container network, set
+`POCKET_PROXY_NETWORK=true` and `POCKET_BIND=0.0.0.0:8787`. Keep port 8787
+unpublished.
+
+Open the studio home page and unlock the studio. The image desk is at `/graphics`. Select **Connect ChatGPT**
+and complete device code sign-in in the browser. For a personal account,
+enable device code login in ChatGPT Security if prompted. The studio uses the
+connected account for storyboards. Transcript processing and rendering run on
+the server. [Codex authentication](https://learn.chatgpt.com/docs/auth#login-on-headless-devices)
+
+Upload a voiceover of up to three minutes and 30 MB. Review the timed captions
+and approve the script to render a vertical MP4. The studio processes one video
+job at a time and keeps the project available after a browser disconnect.
+
 ## Learn the code
 
 Start with [the walkthrough](docs/WALKTHROUGH.md). It explains the request flow,

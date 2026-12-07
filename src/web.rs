@@ -4,6 +4,7 @@ use crate::{
     jobs::Queue,
     model::{Chat, ChatSummary, Job, Media},
     store::{MAX_IMAGE_BYTES, Store, media_record},
+    video,
 };
 use axum::{
     Json, Router,
@@ -33,10 +34,10 @@ pub struct App {
 #[derive(Debug)]
 pub struct ApiError(pub StatusCode, pub String);
 impl ApiError {
-    fn bad(message: &str) -> Self {
+    pub(crate) fn bad(message: &str) -> Self {
         Self(StatusCode::BAD_REQUEST, message.into())
     }
-    fn missing() -> Self {
+    pub(crate) fn missing() -> Self {
         Self(StatusCode::NOT_FOUND, "Project or image not found.".into())
     }
 }
@@ -53,7 +54,9 @@ impl IntoResponse for ApiError {
 }
 
 pub fn router(app: App) -> Router {
+    let video = video::Desk::new(&app);
     let private = Router::new()
+        .merge(video::private_routes(video))
         .route("/api/status", get(status))
         .route("/api/logout", post(logout))
         .route("/api/chats", get(list_chats).post(create_chat))
@@ -65,9 +68,21 @@ pub fn router(app: App) -> Router {
         .route("/api/chats/{id}/media/{media_id}", get(image))
         .route("/api/events", get(events))
         .layer(middleware::from_fn_with_state(app.clone(), authenticate));
+    let video_enabled = app.config.video_worker.is_some();
     Router::new()
+        .merge(video::public_routes(video_enabled))
         .route(
             "/",
+            get(move || async move {
+                Html(if video_enabled {
+                    include_str!("../public/videos.html")
+                } else {
+                    include_str!("../public/index.html")
+                })
+            }),
+        )
+        .route(
+            "/graphics",
             get(|| async { Html(include_str!("../public/index.html")) }),
         )
         .route(
@@ -125,7 +140,7 @@ async fn response_policy(request: Request, next: Next) -> Response {
         ("x-frame-options", "DENY"),
         (
             "content-security-policy",
-            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
         ),
         (
             "permissions-policy",
@@ -165,7 +180,7 @@ async fn request_policy(State(app): State<App>, request: Request, next: Next) ->
     {
         return ApiError(
             StatusCode::FORBIDDEN,
-            "Request origin rejected. Set --public-origin to your ngrok HTTPS origin.".into(),
+            "Request origin rejected. Set --public-origin to the desk’s HTTPS origin.".into(),
         )
         .into_response();
     }
@@ -208,7 +223,8 @@ async fn login(State(app): State<App>, Json(body): Json<Login>) -> Result<Respon
         .as_ref()
         .is_some_and(|s| s.starts_with("https://"));
     let cookie = format!(
-        "{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800{}",
+        "{COOKIE}={token}; Path={}; HttpOnly; SameSite=Strict; Max-Age=604800{}",
+        app.config.cookie_path,
         if secure { "; Secure" } else { "" }
     );
     Ok(([(header::SET_COOKIE, cookie)], Json(json!({"ok":true}))).into_response())
@@ -221,7 +237,10 @@ async fn logout(State(app): State<App>, headers: HeaderMap) -> Response {
     (
         [(
             header::SET_COOKIE,
-            format!("{COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"),
+            format!(
+                "{COOKIE}=; Path={}; HttpOnly; SameSite=Strict; Max-Age=0",
+                app.config.cookie_path
+            ),
         )],
         Json(json!({"ok":true})),
     )
@@ -229,7 +248,9 @@ async fn logout(State(app): State<App>, headers: HeaderMap) -> Response {
 }
 
 async fn status(State(app): State<App>) -> Json<Value> {
-    Json(json!({"version":env!("CARGO_PKG_VERSION"), "runtime":*app.queue.status.read().await}))
+    Json(
+        json!({"version":env!("CARGO_PKG_VERSION"), "runtime":*app.queue.status.read().await, "video":app.config.video_worker.is_some()}),
+    )
 }
 
 async fn list_chats(State(app): State<App>) -> Result<Json<Vec<ChatSummary>>, ApiError> {

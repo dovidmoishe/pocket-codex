@@ -1,7 +1,7 @@
 @charset "UTF-8";
 @font-face {
   font-family:'Instrument Sans';
-  src:url('/instrument-sans.ttf') format('truetype');
+  src:url('./instrument-sans.ttf') format('truetype');
   font-weight:400 700;
   font-style:normal;
   font-display:swap

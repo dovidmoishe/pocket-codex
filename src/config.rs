@@ -12,12 +12,21 @@ pub struct Config {
     /// Lock browser requests to this origin when serving through ngrok.
     #[arg(long, env = "POCKET_PUBLIC_ORIGIN")]
     pub public_origin: Option<String>,
+    /// Permit a private container-network listener behind the HTTPS reverse proxy.
+    #[arg(long, env = "POCKET_PROXY_NETWORK", default_value_t = false)]
+    pub proxy_network: bool,
+    /// Browser cookie scope when the reverse proxy strips a URL path prefix.
+    #[arg(long, env = "POCKET_COOKIE_PATH", default_value = "/")]
+    pub cookie_path: String,
     /// Defaults to the installed CLI on PATH; Windows desktop installs are detected.
     #[arg(long, env = "POCKET_CODEX_BIN")]
     pub codex_bin: Option<PathBuf>,
     /// Use a separate, already-authenticated Codex config directory if desired.
     #[arg(long, env = "POCKET_CODEX_HOME")]
     pub codex_home: Option<PathBuf>,
+    /// Python worker entry point for the optional video desk. Requires a dedicated Codex home.
+    #[arg(long, env = "POCKET_VIDEO_WORKER")]
+    pub video_worker: Option<PathBuf>,
     /// Omit to use your CLI's configured default model.
     #[arg(long, env = "POCKET_MODEL")]
     pub model: Option<String>,
@@ -33,8 +42,26 @@ pub struct Config {
 
 impl Config {
     pub fn validate(&mut self) -> anyhow::Result<()> {
-        if !self.bind.ip().is_loopback() {
-            anyhow::bail!("bind must be a loopback address; expose the app through ngrok");
+        if !self.bind.ip().is_loopback()
+            && !(self.proxy_network
+                && self
+                    .public_origin
+                    .as_ref()
+                    .is_some_and(|s| s.starts_with("https://")))
+        {
+            anyhow::bail!(
+                "bind must be loopback unless a private proxy network and HTTPS origin are configured"
+            );
+        }
+        if !self.cookie_path.starts_with('/')
+            || !self.cookie_path.ends_with('/')
+            || self.cookie_path.contains("//")
+            || !self
+                .cookie_path
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"/-_".contains(&c))
+        {
+            anyhow::bail!("cookie path must be an absolute path ending in /");
         }
         if self.turn_timeout_secs < 10 {
             anyhow::bail!("turn timeout must be at least 10 seconds");
@@ -53,6 +80,17 @@ impl Config {
             }) {
                 anyhow::bail!("public origin must be an HTTPS origin without a path");
             }
+        }
+        if self.video_worker.is_some()
+            && (!self.codex_home.as_ref().is_some_and(|p| p.is_absolute())
+                || !self
+                    .video_worker
+                    .as_ref()
+                    .is_some_and(|p| p.is_absolute() && p.is_file()))
+        {
+            anyhow::bail!(
+                "video requires an absolute --codex-home and an existing absolute --video-worker file"
+            );
         }
         Ok(())
     }

@@ -1,0 +1,12 @@
+*
+!Cargo.toml
+!Cargo.lock
+!src
+!src/**
+!public
+!public/**
+!video
+!video/Dockerfile
+!video/worker.py
+!video/storyboard.txt
+!video/storyboard.schema.json

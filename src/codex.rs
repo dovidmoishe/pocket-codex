@@ -43,6 +43,18 @@ impl Codex {
         if let Some(home) = &config.codex_home {
             command.env("CODEX_HOME", home);
         }
+        if config.video_worker.is_some() {
+            command
+                .args([
+                    "-c",
+                    "forced_login_method=\"chatgpt\"",
+                    "-c",
+                    "cli_auth_credentials_store=\"file\"",
+                ])
+                .env_remove("OPENAI_API_KEY")
+                .env_remove("CODEX_API_KEY")
+                .env_remove("CODEX_ACCESS_TOKEN");
+        }
         #[cfg(windows)]
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
         let mut child = command

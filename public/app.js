@@ -24,7 +24,7 @@ async function api(path, { method = 'GET', body } = {}) {
   const headers = {};
   if (method !== 'GET') headers['X-Pocket-Request'] = '1';
   if (body && !(body instanceof FormData)) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(body); }
-  const response = await fetch(path, { method, headers, body, credentials: 'same-origin' });
+  const response = await fetch(`.${path}`, { method, headers, body, credentials: 'same-origin' });
   let result;
   try { result = await response.json(); } catch { throw new Error(`Server returned ${response.status}. Check your connection.`); }
   if (!response.ok) {
@@ -53,6 +53,7 @@ async function openDesk() {
 
 async function refreshAll() {
   const [chats, status] = await Promise.all([api('/api/chats'), api('/api/status')]);
+  $('video-desk-link').hidden = !status.video;
   state.chats = chats; state.runtime = status.runtime;
   renderSidebar(); renderStatus();
   if (state.active) await refreshActive();
@@ -111,7 +112,7 @@ async function newChat() {
 }
 
 function busyJob() { return state.active?.jobs.find(j => ['queued', 'running'].includes(j.status)); }
-function imageUrl(media, download = false) { return `/api/chats/${state.active.id}/media/${media.id}${download ? '?download=1' : ''}`; }
+function imageUrl(media, download = false) { return `./api/chats/${state.active.id}/media/${media.id}${download ? '?download=1' : ''}`; }
 function imageById(id) { return state.active?.media.find(m => m.id === id); }
 
 function renderSidebar() {
@@ -279,7 +280,7 @@ function preview(media) {
 
 function connectEvents() {
   state.stream?.close();
-  const stream = new EventSource('/api/events'); state.stream = stream;
+  const stream = new EventSource('./api/events'); state.stream = stream;
   stream.onopen = () => { state.online = true; renderStatus(); };
   stream.onerror = () => { state.online = false; renderStatus(); };
   stream.addEventListener('update', event => {
@@ -400,7 +401,7 @@ function syncGalleryState() {
 }
 window.addEventListener('resize', syncGalleryState);
 syncGalleryState();
-$('export-chat').addEventListener('click', () => { if (state.active) window.location.assign(`/api/chats/${state.active.id}/export`); });
+$('export-chat').addEventListener('click', () => { if (state.active) window.location.assign(`./api/chats/${state.active.id}/export`); });
 $('close-image').addEventListener('click', () => $('image-dialog').close());
 $('reference-image').addEventListener('click', () => { if (state.preview) { attachExisting(state.preview); $('image-dialog').close(); setMode('generate'); } });
 $('status-button').addEventListener('click', () => { renderStatus(); $('status-dialog').showModal(); });

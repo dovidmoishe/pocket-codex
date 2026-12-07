@@ -1,0 +1,96 @@
+{
+  "type": "object",
+  "properties": {
+    "scenes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "cue": {
+            "type": "integer"
+          },
+          "headline": {
+            "type": "string"
+          },
+          "accent": {
+            "type": "string"
+          },
+          "world": {
+            "type": "string",
+            "enum": [
+              "night",
+              "dusk",
+              "day"
+            ]
+          },
+          "art": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "rect",
+                    "round",
+                    "oval",
+                    "triangle",
+                    "line"
+                  ]
+                },
+                "x": {
+                  "type": "integer"
+                },
+                "y": {
+                  "type": "integer"
+                },
+                "w": {
+                  "type": "integer"
+                },
+                "h": {
+                  "type": "integer"
+                },
+                "color": {
+                  "type": "string",
+                  "enum": [
+                    "ink",
+                    "cream",
+                    "mint",
+                    "amber",
+                    "coral",
+                    "blue",
+                    "purple",
+                    "white",
+                    "brown",
+                    "pink"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "x",
+                "y",
+                "w",
+                "h",
+                "color"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "cue",
+          "headline",
+          "accent",
+          "world",
+          "art"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "scenes"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Video studio · Creative Desk</title>
+  <link rel="icon" href="./logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./app.css">
+  <link rel="stylesheet" href="./videos.css">
+  <script src="./videos.js" defer></script>
+</head>
+<body class="video-desk">
+  <header class="video-header">
+    <a class="wordmark" href="./"><img src="./logo.svg" alt=""> Creative Desk</a>
+    <button class="pill-button" id="lock" hidden>Lock desk</button>
+  </header>
+  <main class="video-main">
+    <section class="access-panel" id="access" hidden>
+      <p class="eyebrow">Private workspace</p>
+      <h1>Unlock the studio</h1>
+      <form id="unlock-form">
+        <label for="key">Shared passcode</label>
+        <input id="key" type="password" autocomplete="current-password" required>
+        <button class="primary-button">Unlock studio</button>
+      </form>
+      <p id="access-error" class="video-error" role="alert"></p>
+    </section>
+
+    <div id="studio" hidden>
+      <div class="studio-intro">
+        <div><h1>Video studio</h1>
+        <p>Record your voice. Turn it into an illustrated Short.</p></div>
+        <button class="primary-button" id="new-video" hidden>New video</button>
+      </div>
+      <section class="connection" id="connection" aria-labelledby="account-heading">
+        <div>
+          <h2 id="account-heading">Connect ChatGPT to get started</h2>
+          <p id="account-state" role="status">Checking your account…</p>
+          <p id="account-help">Use your own ChatGPT account to make videos. <a href="https://chatgpt.com/pricing" target="_blank" rel="noopener noreferrer">See subscription plans ↗</a></p>
+          <p id="device-help" hidden>Open the OpenAI sign-in page and enter the code below. If prompted, <a href="https://chatgpt.com/#settings/Security" target="_blank" rel="noopener noreferrer">enable device code login in ChatGPT Security</a> first.</p>
+          <div id="device" class="device-code" hidden><code id="device-code"></code><button type="button" id="copy-code" class="pill-button">Copy code</button></div>
+        </div>
+        <div class="connection-actions">
+          <button class="primary-button" id="connect" hidden>Connect ChatGPT</button>
+          <a class="primary-button" id="open-auth" target="_blank" rel="noopener noreferrer" hidden>Open OpenAI sign-in ↗</a>
+        </div>
+      </section>
+
+      <div class="studio-layout" id="studio-layout">
+        <aside class="video-projects" id="project-list" aria-labelledby="projects-heading" hidden>
+          <h2 id="projects-heading">Your videos</h2>
+          <div id="projects"></div>
+        </aside>
+
+        <section class="production" aria-labelledby="project-heading">
+          <ol class="studio-steps" aria-label="Video progress">
+            <li id="step-upload" aria-current="step">1. Upload</li>
+            <li id="step-review">2. Review</li>
+            <li id="step-video">3. Video</li>
+          </ol>
+          <header class="production-heading">
+            <h2 id="project-heading" tabindex="-1">Upload your voiceover</h2>
+            <p id="phase-detail" role="status">We’ll transcribe your recording so you can check the words.</p>
+          </header>
+          <form id="upload-form">
+            <label for="voiceover">Choose an audio file</label>
+            <input id="voiceover" type="file" name="voiceover" accept="audio/*,.m4a,.mp3,.wav,.ogg,.flac,.webm" required aria-describedby="audio-limit">
+            <p id="audio-limit" class="field-note">Up to 3 minutes and 30 MB.</p>
+            <details class="script-details">
+              <summary>Add a title or paste your script <span>optional</span></summary>
+              <label for="title">Video title</label>
+              <input id="title" name="title" maxlength="100" placeholder="Why GPS still works offline">
+              <label for="draft-script">Script</label>
+              <textarea id="draft-script" name="script" rows="4" maxlength="16000" placeholder="Paste a script you already have."></textarea>
+            </details>
+            <button class="primary-button">Get transcript</button>
+          </form>
+
+          <form id="review-form" hidden>
+            <label for="recording">Listen to the recording</label>
+            <audio id="recording" controls preload="metadata"></audio>
+            <div class="transcript-header"><h3>Check the captions</h3><p>Correct any words we misheard. Your recording sets the timing.</p></div>
+            <div id="captions"></div>
+            <label for="approved-script">Script for the visuals</label>
+            <p class="field-note">Use your transcript or your agreed script. To change what’s spoken, upload a new recording.</p>
+            <textarea id="approved-script" rows="5" maxlength="16000" required></textarea>
+            <div class="render-action">
+              <button class="primary-button" id="render-button">Approve &amp; make video</button>
+              <p id="render-note" class="field-note"></p>
+            </div>
+          </form>
+
+          <button class="primary-button" id="retry" hidden>Retry transcription</button>
+          <div id="result" hidden>
+            <video id="film" controls playsinline preload="metadata" aria-label="Rendered video preview"></video>
+            <a id="download" class="primary-button" download>Download MP4 ↓</a>
+          </div>
+          <p id="project-error" class="video-error" role="alert"></p>
+        </section>
+      </div>
+    </div>
+    <p id="startup" role="status">Opening Creative Desk…</p>
+  </main>
+</body>
+</html>
