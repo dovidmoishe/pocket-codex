@@ -44,10 +44,16 @@ def transcribe(mock):
         cues = [{"start": 0, "end": min(duration, 4), "text": "This is a Creative Desk video test."}]
     else:
         from faster_whisper import WhisperModel
+        import numpy as np
 
+        pcm = subprocess.check_output([
+            "ffmpeg", "-nostdin", "-loglevel", "error", "-i", "narration.wav",
+            "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1",
+        ], timeout=30)
+        speech = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
         model = WhisperModel(str(Path(__file__).resolve().parent / "speech-model"),
                              device="cpu", compute_type="int8", cpu_threads=1, local_files_only=True)
-        segments, _ = model.transcribe("narration.wav", word_timestamps=True, vad_filter=True, beam_size=2)
+        segments, _ = model.transcribe(speech, word_timestamps=True, vad_filter=True, beam_size=2)
         cues = []
         for segment in segments:
             words = []
