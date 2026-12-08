@@ -84,6 +84,11 @@
             <label for="approved-script">Script for the visuals</label>
             <p class="field-note">Use your transcript or your agreed script. To change what’s spoken, upload a new recording.</p>
             <textarea id="approved-script" rows="5" maxlength="16000" required></textarea>
+            <fieldset class="visual-brief">
+              <legend>Visual direction <span>Optional</span></legend>
+              <p id="direction-help">Tell us how it should look. Describe the characters, setting, colors, or mood.</p>
+              <textarea id="visual-direction" aria-label="Visual direction" aria-describedby="direction-help" rows="4" maxlength="2000" placeholder="Follow a woman in a yellow jacket through Lagos at dusk. Keep her outfit consistent across scenes."></textarea>
+            </fieldset>
             <div class="render-action">
               <button class="primary-button" id="render-button">Approve &amp; make video</button>
               <p id="render-note" class="field-note"></p>
@@ -91,9 +96,24 @@
           </form>
 
           <button class="primary-button" id="retry" hidden>Retry transcription</button>
-          <div id="result" hidden>
-            <video id="film" controls playsinline preload="metadata" aria-label="Rendered video preview"></video>
-            <a id="download" class="primary-button" download>Download MP4 ↓</a>
+          <div id="result" class="video-result" hidden>
+            <div class="cut-preview">
+              <video id="film" controls playsinline preload="metadata" aria-label="Rendered video preview"></video>
+              <label for="version-picker">Version</label>
+              <select id="version-picker"></select>
+              <a id="download" class="pill-button" download>Download MP4 ↓</a>
+            </div>
+            <div class="cut-notes">
+              <p id="version-note" class="field-note" hidden></p>
+              <form id="revision-form">
+                <h3>Request changes</h3>
+                <p id="revision-help">Tell us what to change in this version. Your voiceover and captions carry over to the new cut.</p>
+                <label class="revision-label" for="revision-prompt">What should change?</label>
+                <textarea id="revision-prompt" aria-describedby="revision-help" rows="4" maxlength="2000" required placeholder="Make the satellite scene brighter and keep the opening as it is."></textarea>
+                <button id="revision-button" class="primary-button">Make a new version</button>
+                <p id="revision-note" class="field-note" role="status"></p>
+              </form>
+            </div>
           </div>
           <p id="project-error" class="video-error" role="alert"></p>
         </section>

@@ -78,7 +78,25 @@ struct Video {
     phase: Phase,
     cues: Vec<Cue>,
     script: String,
+    #[serde(default)]
+    direction: String,
+    #[serde(default)]
+    versions: Vec<Version>,
+    #[serde(default)]
+    revision: Option<Revision>,
     error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Version {
+    id: Uuid,
+    changes: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Revision {
+    base: Uuid,
+    changes: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -92,6 +110,8 @@ struct Cue {
 struct Approval {
     script: String,
     captions: Vec<String>,
+    #[serde(default)]
+    direction: String,
 }
 
 impl Desk {
@@ -127,6 +147,12 @@ impl Desk {
         let path = self.directory(id).join("project.json");
         let bytes = std::fs::read(path).map_err(|_| ApiError::missing())?;
         let mut video: Video = serde_json::from_slice(&bytes).map_err(anyhow::Error::from)?;
+        if video.versions.is_empty() && self.directory(id).join("video.mp4").is_file() {
+            video.versions.push(Version {
+                id: Uuid::nil(),
+                changes: None,
+            });
+        }
         if idle && matches!(video.phase, Phase::Transcribing | Phase::Rendering) {
             video.phase = if video.phase == Phase::Transcribing {
                 Phase::UploadFailed
@@ -262,24 +288,51 @@ impl Desk {
 
     async fn render(&self, video: &mut Video) -> Result<()> {
         let dir = self.directory(video.id);
+        let previous = video
+            .revision
+            .as_ref()
+            .map(|revision| -> Result<Value> {
+                let path = version_directory(&dir, revision.base).join("storyboard.json");
+                Ok(serde_json::from_slice(&std::fs::read(path).context(
+                    "The selected version has no saved storyboard.",
+                )?)?)
+            })
+            .transpose()?;
         let plan = if self.config.mock {
             json!({"scenes":[{"cue":0,"headline":"A VOICEOVER TEST","accent":"IT WORKS","world":"night","art":[{"kind":"round","x":168,"y":135,"w":65,"h":125,"color":"cream"},{"kind":"line","x":200,"y":260,"w":200,"h":315,"color":"mint"},{"kind":"line","x":146,"y":315,"w":252,"h":315,"color":"mint"}]}]})
         } else {
-            timeout(WORK_TIMEOUT, self.storyboard(video))
+            timeout(WORK_TIMEOUT, self.storyboard(video, previous))
                 .await
                 .context("storyboard timed out")??
         };
-        atomic_write(&dir.join("storyboard.json"), &serde_json::to_vec(&plan)?)?;
-        self.run_worker(&dir, "render").await?;
+        let staging = tempfile::tempdir_in(&dir)?;
+        let job = staging.path();
+        std::fs::hard_link(dir.join("narration.wav"), job.join("narration.wav"))?;
+        atomic_write(
+            &job.join("approved.json"),
+            &serde_json::to_vec(&video.cues)?,
+        )?;
+        atomic_write(&job.join("storyboard.json"), &serde_json::to_vec(&plan)?)?;
+        self.run_worker(job, "render").await?;
         ensure!(
-            dir.join("video.mp4").metadata()?.len() > 0,
+            job.join("video.mp4").metadata()?.len() > 0,
             "empty video export"
         );
+        let version = Uuid::new_v4();
+        let target = version_directory(&dir, version);
+        std::fs::create_dir_all(target.parent().context("missing versions directory")?)?;
+        std::fs::remove_file(job.join("narration.wav"))?;
+        std::fs::remove_file(job.join("approved.json"))?;
+        std::fs::rename(job, target)?;
+        video.versions.push(Version {
+            id: version,
+            changes: video.revision.take().map(|revision| revision.changes),
+        });
         video.phase = Phase::Ready;
         Ok(())
     }
 
-    async fn storyboard(&self, video: &Video) -> Result<Value> {
+    async fn storyboard(&self, video: &Video, previous: Option<Value>) -> Result<Value> {
         let mut codex = Codex::start(&self.config, &self.root).await?;
         let account = codex
             .rpc("account/read", json!({"refreshToken":true}))
@@ -301,7 +354,9 @@ impl Desk {
             .as_str()
             .context("missing storyboard thread")?;
         let text = serde_json::to_string(
-            &json!({"agreed_script":video.script,"timed_captions":video.cues}),
+            &json!({"agreed_script":video.script,"timed_captions":video.cues,
+                "visual_direction":video.direction,"previous_storyboard":previous,
+                "requested_changes":video.revision.as_ref().map(|revision| &revision.changes)}),
         )?;
         let schema: Value = serde_json::from_str(include_str!("../video/storyboard.schema.json"))?;
         let turn = codex
@@ -425,6 +480,7 @@ pub(crate) fn private_routes(desk: Desk) -> Router<App> {
         .route("/api/videos/{id}", get(read))
         .route("/api/videos/{id}/transcribe", post(retry))
         .route("/api/videos/{id}/render", post(approve))
+        .route("/api/videos/{id}/revise", post(revise))
         .route("/api/videos/{id}/media", get(media))
         .with_state(desk)
 }
@@ -578,6 +634,9 @@ async fn create(State(desk): State<Desk>, mut form: Multipart) -> Result<Json<Va
         title: title.into(),
         created: crate::model::now(),
         phase: Phase::Transcribing,
+        direction: String::new(),
+        versions: Vec::new(),
+        revision: None,
         cues: Vec::new(),
         script,
         error: None,
@@ -620,7 +679,7 @@ async fn approve(
     }
     let guard = desk.reserve()?;
     let mut video = desk.load(id, true)?;
-    if !matches!(video.phase, Phase::Review | Phase::RenderFailed) {
+    if !video.versions.is_empty() || !matches!(video.phase, Phase::Review | Phase::RenderFailed) {
         return Err(ApiError::bad(
             "This project is already processing or finished.",
         ));
@@ -639,15 +698,64 @@ async fn approve(
             "Approve a script and keep each timed caption between 1 and 160 characters.",
         ));
     }
+    video.direction = visual_notes(&body.direction, false)?;
     video.script = script.into();
     for (cue, text) in video.cues.iter_mut().zip(body.captions) {
         cue.text = text.trim().into();
     }
-    let directory = desk.directory(id);
-    atomic_write(
-        &directory.join("approved.json"),
-        &serde_json::to_vec(&video.cues).map_err(anyhow::Error::from)?,
-    )?;
+    video.phase = Phase::Rendering;
+    video.error = None;
+    desk.save(&video)?;
+    desk.launch(video, guard);
+    Ok(Json(json!({"ok":true})))
+}
+
+fn visual_notes(text: &str, required: bool) -> Result<String, ApiError> {
+    let text = text.trim();
+    if (required && text.is_empty())
+        || text.chars().count() > 2000
+        || text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err(ApiError::bad(
+            "Enter up to 2,000 characters describing the visuals.",
+        ));
+    }
+    Ok(text.into())
+}
+
+fn version_directory(project: &FilePath, version: Uuid) -> PathBuf {
+    if version.is_nil() {
+        project.to_path_buf()
+    } else {
+        project.join("versions").join(version.to_string())
+    }
+}
+
+async fn revise(
+    State(desk): State<Desk>,
+    Path(id): Path<Uuid>,
+    Json(mut revision): Json<Revision>,
+) -> Result<Json<Value>, ApiError> {
+    desk.enabled()?;
+    if !desk.connected() {
+        return Err(ApiError::bad(
+            "Connect your ChatGPT account before rendering.",
+        ));
+    }
+    revision.changes = visual_notes(&revision.changes, true)?;
+    let guard = desk.reserve()?;
+    let mut video = desk.load(id, true)?;
+    if !matches!(video.phase, Phase::Ready | Phase::RenderFailed)
+        || !video
+            .versions
+            .iter()
+            .any(|version| version.id == revision.base)
+    {
+        return Err(ApiError::bad("Choose a finished version to revise."));
+    }
+    video.revision = Some(revision);
     video.phase = Phase::Rendering;
     video.error = None;
     desk.save(&video)?;
@@ -659,6 +767,7 @@ async fn approve(
 struct MediaQuery {
     download: Option<u8>,
     audio: Option<u8>,
+    version: Option<Uuid>,
 }
 
 async fn media(
@@ -669,14 +778,24 @@ async fn media(
 ) -> Result<Response, ApiError> {
     desk.enabled()?;
     let video = desk.load(id, !desk.busy())?;
-    let (name, mime) = if query.audio == Some(1) && !video.cues.is_empty() {
-        ("narration.wav", "audio/wav")
-    } else if query.audio.is_none() && video.phase == Phase::Ready {
-        ("video.mp4", "video/mp4")
+    let dir = desk.directory(id);
+    let (dir, name, mime) = if query.audio == Some(1) && !video.cues.is_empty() {
+        (dir, "narration.wav", "audio/wav")
+    } else if query.audio.is_none() {
+        let version = match query.version {
+            Some(id) => video.versions.iter().find(|version| version.id == id),
+            None => video.versions.last(),
+        }
+        .ok_or_else(ApiError::missing)?;
+        (
+            version_directory(&dir, version.id),
+            "video.mp4",
+            "video/mp4",
+        )
     } else {
         return Err(ApiError::missing());
     };
-    let mut file = tokio::fs::File::open(desk.directory(id).join(name))
+    let mut file = tokio::fs::File::open(dir.join(name))
         .await
         .map_err(|_| ApiError::missing())?;
     let length = file.metadata().await.map_err(anyhow::Error::from)?.len();

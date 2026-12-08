@@ -59,3 +59,32 @@
   #projects { display: flex; gap: 5px; overflow-x: auto; padding: 3px 0; }
   #projects button { min-width: 130px; max-width: 190px; width: auto; }
 }
+
+.visual-brief {
+  min-width: 0;
+  margin: 25px 0 4px;
+  padding: 10px 16px 16px;
+  border: 1px solid #cddbc9;
+  border-radius: 13px;
+  background: #eef3e8;
+}
+.visual-brief legend { color: #233b33; padding: 0 7px; font-weight: 700; }
+.visual-brief legend span { font-size: .79rem; color: #505c4c; font-weight: 500; margin-left: 5px; }
+.visual-brief p { max-width: 52ch; padding-bottom: 8px; }
+.video-result { display: grid; grid-template-columns: minmax(0, 280px) minmax(0, 1fr); align-items: start; gap: clamp(16px, 4vw, 32px); }
+.cut-preview { min-width: 0; }
+.cut-preview label { margin: 0 0 5px; }
+.cut-preview select { width: 100%; padding: 9px 10px; border: 1px solid #c9d3c5; border-radius: 8px; color: inherit; background: #fff; font: inherit; }
+.cut-preview a { margin-top: 12px; }
+.cut-notes { border: 1px solid #dce1d6; background: #f3f5ee; border-radius: 14px; padding: 16px; overflow-wrap: anywhere; }
+.cut-notes h3 { font-size: 1.22rem; }
+.cut-notes #version-note { border-bottom: 1px solid #dce1d6; padding-bottom: 14px; margin-bottom: 14px; white-space: pre-wrap; }
+.video-main :is(textarea,select):focus-visible { outline: 2px solid #507953; outline-offset: 2px; }
+.video-main .video-error:not(:empty) { margin-top: 15px; }
+#revision-note:empty { display: none; }
+
+@media (max-width: 740px) {
+  .video-result { grid-template-columns: 1fr; }
+  .cut-preview { width: min(100%, 305px); }
+}
+.video-main #new-video { flex-shrink: 0; white-space: nowrap; }

@@ -12,6 +12,9 @@ let unlocked = false;
 let refreshing = false;
 let hasProjects = false;
 let scriptFollowsCaptions = false;
+let activeProject = null;
+let selectedVersion = null;
+let submitting = false;
 
 async function request(path, body) {
   const headers = {};
@@ -41,6 +44,8 @@ function showAccess() {
   clearMedia();
   activeId = null;
   activePhase = null;
+  activeProject = null;
+  selectedVersion = null;
 }
 
 function clearMedia() {
@@ -79,8 +84,17 @@ function account(info) {
     connected: '',
   };
   el('account-state').textContent = messages[info.status] || '';
-  el('render-button').disabled = !connected;
+  updateRenderControls();
   el('render-note').textContent = connected ? '' : 'Connect ChatGPT above before rendering.';
+}
+
+function updateRenderControls() {
+  const rendering = activePhase === 'rendering';
+  el('render-button').disabled = submitting || !connected;
+  el('revision-button').disabled = submitting || rendering || !connected;
+  el('revision-prompt').readOnly = rendering;
+  el('revision-note').textContent = rendering ? 'Making a new version. You can still watch your earlier cuts.'
+    : !connected ? 'Connect ChatGPT above to make a new version.' : '';
 }
 
 async function refresh() {
@@ -94,7 +108,8 @@ async function refresh() {
     if (!unlocked) return;
     projectsList(projects);
     account(info);
-    if (id === activeId && project && project.phase !== activePhase) showProject(project);
+    if (id === activeId && project && (project.phase !== activePhase
+      || project.versions?.length !== activeProject?.versions?.length)) showProject(project);
   } catch (error) {
     if (unlocked) el('project-error').textContent = error.message;
   } finally {
@@ -131,6 +146,7 @@ function projectsList(projects) {
 function editor(project) {
   scriptFollowsCaptions = !project.script;
   el('approved-script').value = project.script || project.cues.map(cue => cue.text).join(' ');
+  el('visual-direction').value = project.direction || '';
   el('recording').src = `./api/videos/${project.id}/media?audio=1`;
   el('captions').replaceChildren(...project.cues.map((cue, i) => {
     const group = document.createElement('div');
@@ -158,10 +174,14 @@ function step(current) {
 }
 
 function showProject(project) {
+  const sameProject = activeProject?.id === project.id;
+  const newCut = sameProject && project.versions?.length > activeProject.versions?.length;
+  if (!sameProject || newCut) selectedVersion = null;
+  if (!sameProject) clearMedia();
+  activeProject = project;
   activeId = project.id;
   activePhase = project.phase;
   el('new-video').hidden = false;
-  clearMedia();
   el('upload-form').hidden = true;
   el('project-heading').textContent = project.title;
   step(({ review: 'review', render_failed: 'review', rendering: 'video', ready: 'video' })[project.phase] || 'upload');
@@ -169,23 +189,50 @@ function showProject(project) {
     transcribing: 'Finding the words and timing in your recording. You can come back to this project later.',
     review: 'Listen back, fix the captions, then approve the script.',
     rendering: 'Making your illustrations and timing them to the recording.',
-    ready: 'Your video is ready to watch or download.',
+    ready: 'Watch your video, download it, or ask for changes.',
+    render_failed: project.versions?.length ? 'Your earlier versions are still available.' : 'Adjust your notes or try rendering again.',
   })[project.phase] || '';
   el('project-error').textContent = project.error || '';
-  const review = ['review', 'render_failed'].includes(project.phase);
+  const hasCuts = Boolean(project.versions?.length);
+  const review = !hasCuts && ['review', 'render_failed'].includes(project.phase);
   el('review-form').hidden = !review;
   if (review) editor(project);
-  el('retry').hidden = project.phase !== 'upload_failed';
-  el('result').hidden = project.phase !== 'ready';
-  if (project.phase === 'ready') {
-    const url = `./api/videos/${project.id}/media`;
-    el('film').src = url;
-    el('download').href = url + '?download=1';
-    el('download').download = 'creative-desk-video.mp4';
+  else if (el('recording').hasAttribute('src')) {
+    el('recording').removeAttribute('src');
+    el('recording').load();
   }
+  el('retry').hidden = project.phase !== 'upload_failed';
+  el('result').hidden = !hasCuts;
+  if (hasCuts) {
+    const cuts = project.versions;
+    const picker = el('version-picker');
+    picker.replaceChildren(...cuts.map((cut, i) =>
+      new Option(`Version ${i + 1}${i === cuts.length - 1 ? ' · Latest' : ''}`, cut.id)
+    ));
+    selectCut(cuts.some(cut => cut.id === selectedVersion) ? selectedVersion : cuts.at(-1).id);
+    el('revision-prompt').value = project.revision?.changes || '';
+    if (project.revision) {
+      if (!sameProject || project.phase === 'render_failed') selectCut(project.revision.base);
+    }
+  }
+  updateRenderControls();
   for (const button of el('projects').children) {
     button.setAttribute('aria-current', String(button.dataset.projectId === activeId));
   }
+}
+
+function selectCut(id) {
+  const index = activeProject?.versions?.findIndex(cut => cut.id === id) ?? -1;
+  if (index < 0) return;
+  selectedVersion = id;
+  el('version-picker').value = id;
+  const url = `./api/videos/${activeProject.id}/media?version=${id}`;
+  if (el('film').getAttribute('src') !== url) el('film').src = url;
+  el('download').href = url + '&download=1';
+  el('download').download = `creative-desk-v${index + 1}.mp4`;
+  const note = activeProject.versions[index].changes;
+  el('version-note').hidden = !note;
+  el('version-note').textContent = note ? 'Changes in this version: ' + note : '';
 }
 
 async function openProject(id) {
@@ -206,6 +253,8 @@ function newVideo(focus = true) {
   el('new-video').hidden = true;
   activeId = null;
   activePhase = null;
+  activeProject = null;
+  selectedVersion = null;
   clearMedia();
   el('upload-form').hidden = false;
   for (const id of ['retry', 'review-form', 'result']) el(id).hidden = true;
@@ -296,18 +345,44 @@ el('captions').addEventListener('input', () => {
 el('review-form').addEventListener('submit', async event => {
   event.preventDefault();
   const id = activeId;
-  const button = event.submitter;
-  button.disabled = true;
+  if (submitting || !connected) return;
+  submitting = true;
+  updateRenderControls();
   el('project-error').textContent = '';
   try {
     await request(`videos/${id}/render`, {
       script: el('approved-script').value,
+      direction: el('visual-direction').value,
       captions: [...el('captions').querySelectorAll('textarea')].map(caption => caption.value.trim()),
     });
     if (activeId === id) await openProject(id);
   } catch (error) {
     if (activeId === id) el('project-error').textContent = error.message;
-  } finally { button.disabled = !connected; }
+  } finally {
+    submitting = false;
+    updateRenderControls();
+  }
+});
+el('version-picker').addEventListener('change', event => selectCut(event.target.value));
+el('revision-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (submitting || !connected || activePhase === 'rendering') return;
+  const id = activeId;
+  submitting = true;
+  updateRenderControls();
+  el('project-error').textContent = '';
+  try {
+    await request(`videos/${id}/revise`, {
+      base: selectedVersion,
+      changes: el('revision-prompt').value,
+    });
+    if (activeId === id) await openProject(id);
+  } catch (error) {
+    if (activeId === id) el('project-error').textContent = error.message;
+  } finally {
+    submitting = false;
+    updateRenderControls();
+  }
 });
 el('retry').addEventListener('click', async event => {
   const id = activeId;
