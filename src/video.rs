@@ -2,7 +2,8 @@ use crate::{
     auth::cookie_token,
     codex::Codex,
     config::Config,
-    store::atomic_write,
+    model::{Message, new_id, now},
+    store::{Store, atomic_write},
     web::{ApiError, App},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -36,6 +37,7 @@ const WORK_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Clone)]
 pub(crate) struct Desk {
+    store: Arc<Store>,
     config: Config,
     root: PathBuf,
     work: Arc<Mutex<()>>,
@@ -83,6 +85,8 @@ struct Video {
     #[serde(default)]
     synthetic: bool,
     #[serde(default)]
+    automatic: bool,
+    #[serde(default)]
     versions: Vec<Version>,
     #[serde(default)]
     revision: Option<Revision>,
@@ -119,6 +123,7 @@ struct Approval {
 impl Desk {
     pub(crate) fn new(app: &App) -> Self {
         Self {
+            store: app.store.clone(),
             config: app.config.clone(),
             root: app.store.root.join("videos"),
             work: Arc::new(Mutex::new(())),
@@ -423,12 +428,19 @@ impl Desk {
         let desk = self.clone();
         tokio::spawn(async move {
             let _guard = guard;
-            let transcription = video.phase == Phase::Transcribing;
-            let result = if transcription {
-                desk.transcribe(&mut video).await
-            } else {
+            let result = async {
+                if video.phase == Phase::Transcribing {
+                    desk.transcribe(&mut video).await?;
+                    if !video.automatic {
+                        return Ok(());
+                    }
+                    video.phase = Phase::Rendering;
+                    desk.save(&video)?;
+                }
                 desk.render(&mut video).await
-            };
+            }
+            .await;
+            let transcription = video.phase == Phase::Transcribing;
             if let Err(error) = result {
                 tracing::warn!(video_id = %video.id, stage = if transcription { "transcribe" } else { "render" }, "video job failed");
                 video.phase = if transcription {
@@ -499,6 +511,8 @@ pub(crate) fn private_routes(desk: Desk) -> Router<App> {
                 .layer(DefaultBodyLimit::max(MAX_UPLOAD + 64 * 1024)),
         )
         .route("/api/videos/voiceover", post(synthesize))
+        .route("/api/chats/{id}/videos", post(from_chat))
+        .route("/api/videos/{id}/retry", post(retry_automatic))
         .route("/api/videos/{id}", get(read))
         .route("/api/videos/{id}/transcribe", post(retry))
         .route("/api/videos/{id}/render", post(approve))
@@ -660,6 +674,7 @@ async fn create(State(desk): State<Desk>, mut form: Multipart) -> Result<Json<Va
         phase: Phase::Transcribing,
         direction: String::new(),
         synthetic: false,
+        automatic: false,
         versions: Vec::new(),
         revision: None,
         cues: Vec::new(),
@@ -730,6 +745,7 @@ async fn synthesize(
         phase: Phase::Transcribing,
         direction: String::new(),
         synthetic: true,
+        automatic: false,
         versions: Vec::new(),
         revision: None,
         cues: Vec::new(),
@@ -743,6 +759,142 @@ async fn synthesize(
     std::fs::rename(staging.path(), desk.directory(body.id)).map_err(anyhow::Error::from)?;
     desk.launch(video, guard);
     Ok(Json(json!({"id":body.id})))
+}
+
+#[derive(Deserialize)]
+struct ChatScript {
+    id: Uuid,
+    text: String,
+}
+
+async fn from_chat(
+    State(desk): State<Desk>,
+    Path(chat_id): Path<String>,
+    Json(body): Json<ChatScript>,
+) -> Result<Json<Value>, ApiError> {
+    desk.enabled()?;
+    let text = body.text.trim();
+    if text.is_empty() || text.chars().count() > 3500 {
+        return Err(ApiError::bad("Send a script of up to 3,500 characters."));
+    }
+    let chat = desk
+        .store
+        .read(&chat_id)
+        .await
+        .map_err(|_| ApiError::missing())?;
+    if chat
+        .messages
+        .iter()
+        .any(|message| message.video_id == Some(body.id))
+    {
+        return Ok(Json(json!({"id":body.id})));
+    }
+    if !speech_enabled(&desk.config, &desk.store.root) {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "ElevenLabs is awaiting setup. Your script is still in the composer.".into(),
+        ));
+    }
+    if !desk.connected() {
+        return Err(ApiError::bad(
+            "Connect ChatGPT in Video studio first, then send your script.",
+        ));
+    }
+    let guard = desk.reserve()?;
+    if desk.directory(body.id).exists() {
+        return Err(ApiError::bad("Send the script with a new request ID."));
+    }
+
+    std::fs::create_dir_all(&desk.root).map_err(anyhow::Error::from)?;
+    let staging = tempfile::tempdir_in(&desk.root).map_err(anyhow::Error::from)?;
+    let video = Video {
+        id: body.id,
+        title: chat.title,
+        created: now(),
+        phase: Phase::Transcribing,
+        direction: String::new(),
+        synthetic: true,
+        automatic: true,
+        versions: Vec::new(),
+        revision: None,
+        cues: Vec::new(),
+        script: text.into(),
+        error: None,
+    };
+    atomic_write(
+        &staging.path().join("project.json"),
+        &serde_json::to_vec(&video).map_err(anyhow::Error::from)?,
+    )?;
+    let directory = desk.directory(body.id);
+    std::fs::rename(staging.path(), &directory).map_err(anyhow::Error::from)?;
+    let result = desk
+        .store
+        .update(&chat_id, |chat| {
+            ensure!(!chat.busy(), "Wait for the current chat reply.");
+            ensure!(
+                chat.messages.len() <= 998,
+                "Start a new conversation to make another video."
+            );
+            chat.messages.extend([
+                Message {
+                    id: new_id(),
+                    role: "user".into(),
+                    text: text.into(),
+                    media_ids: vec![],
+                    created_at: now(),
+                    job_id: None,
+                    script: None,
+                    video_id: None,
+                },
+                Message {
+                    id: new_id(),
+                    role: "assistant".into(),
+                    text: String::new(),
+                    media_ids: vec![],
+                    created_at: now(),
+                    job_id: None,
+                    script: None,
+                    video_id: Some(video.id),
+                },
+            ]);
+            Ok(())
+        })
+        .await;
+    if let Err(error) = result {
+        let _ = std::fs::remove_dir_all(directory);
+        return Err(error.into());
+    }
+    desk.launch(video, guard);
+    Ok(Json(json!({"id":body.id})))
+}
+
+async fn retry_automatic(
+    State(desk): State<Desk>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    desk.enabled()?;
+    let guard = desk.reserve()?;
+    let mut video = desk.load(id, true)?;
+    if !video.automatic
+        || !video.versions.is_empty()
+        || !matches!(video.phase, Phase::UploadFailed | Phase::RenderFailed)
+    {
+        return Err(ApiError::bad("This video is unavailable for retry."));
+    }
+    if !desk.connected() {
+        return Err(ApiError::bad(
+            "Connect ChatGPT in Video studio before retrying.",
+        ));
+    }
+    if video.phase == Phase::UploadFailed {
+        video.phase = Phase::Transcribing;
+    } else {
+        video.phase = Phase::Rendering;
+    }
+    video.error = None;
+    desk.save(&video)?;
+    desk.launch(video, guard);
+    Ok(Json(json!({"id":id})))
 }
 
 async fn retry(State(desk): State<Desk>, Path(id): Path<Uuid>) -> Result<Json<Value>, ApiError> {

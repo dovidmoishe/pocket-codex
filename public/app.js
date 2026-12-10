@@ -4,8 +4,8 @@
 const $ = id => document.getElementById(id);
 const state = { chats: [], active: null, mode: 'chat', refs: [], stream: null, runtime: null,
   sending: false, uploading: false, navigating: false, online: false, drafts: new Map(), live: new Map(), preview: null };
-let toastTimer, refreshTimer, speechId;
-let videoEnabled = false, voiceoverEnabled = false, generatingSpeech = false;
+let toastTimer, refreshTimer, lastVideoRequest;
+let videoEnabled = false;
 
 function node(tag, className, text) {
   const el = document.createElement(tag);
@@ -56,12 +56,11 @@ async function refreshAll() {
   const [chats, status] = await Promise.all([api('/api/chats'), api('/api/status')]);
   const firstVideoStatus = status.video && !videoEnabled;
   videoEnabled = Boolean(status.video);
-  voiceoverEnabled = Boolean(status.voiceover);
   $('video-desk-link').hidden = !videoEnabled;
   $('mode-script').hidden = !videoEnabled;
   $('script-starter').hidden = !videoEnabled;
   $('styles-starter').hidden = videoEnabled;
-  if (videoEnabled) $('welcome-description').textContent = 'Draft a script, then turn it into a voiceover and an illustrated video.';
+  if (videoEnabled) $('welcome-description').textContent = 'Send your script here. Creative Desk will make the voiceover and video.';
   if (firstVideoStatus) setMode('script');
   state.chats = chats; state.runtime = status.runtime;
   renderSidebar(); renderStatus();
@@ -159,6 +158,7 @@ function renderMessages() {
   const list = $('message-list');
   const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 110;
   const previousTop = list.scrollTop;
+  const videoCards = new Map([...list.querySelectorAll('[data-video-id]')].map(card => [card.dataset.videoId, card]));
   list.replaceChildren();
   const messages = state.active?.messages || [];
   $('welcome').hidden = messages.length > 0;
@@ -182,14 +182,17 @@ function renderMessages() {
     const time = node('time', '', new Date(message.created_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
     time.dateTime = new Date(message.created_at * 1000).toISOString(); heading.append(time);
     const copy = node('div', 'message-copy');
-    renderText(copy, message.text || (busyJob() ? 'Thinking…' : ''));
+    renderText(copy, message.text || (!message.video_id && busyJob() ? 'Thinking…' : ''));
     body.append(heading, copy);
+    if (message.video_id) {
+      body.append(videoCards.get(message.video_id) || videoCard(message.video_id));
+    }
     if (message.script) {
       const card = node('section', 'script-card');
       card.append(node('h3', '', 'Voiceover script'), node('p', 'script-copy', message.script));
-      const button = node('button', 'pill-button', 'Make voiceover');
+      const button = node('button', 'pill-button', 'Make video');
       button.type = 'button';
-      button.addEventListener('click', () => openSpeech(message.script));
+      button.addEventListener('click', () => { setMode('script'); $('prompt').value = message.script; renderControls(); $('prompt').focus(); });
       card.append(button);
       body.append(card);
     }
@@ -208,41 +211,71 @@ function renderMessages() {
   list.scrollTop = nearBottom ? list.scrollHeight : previousTop;
 }
 
-function openSpeech(script) {
-  speechId = crypto.randomUUID();
-  $('speech-title').value = state.active?.title || 'Untitled video';
-  $('speech-text').value = script;
-  $('speech-error').textContent = voiceoverEnabled ? '' : 'ElevenLabs voiceover is awaiting setup.';
-  $('speech-submit').disabled = !voiceoverEnabled || generatingSpeech;
-  $('speech-dialog').showModal();
-}
-
-$('close-speech').addEventListener('click', () => {
-  if (!generatingSpeech) $('speech-dialog').close();
-});
-$('speech-dialog').addEventListener('cancel', event => {
-  if (generatingSpeech) event.preventDefault();
-});
-$('speech-form').addEventListener('submit', async event => {
-  event.preventDefault();
-  if (generatingSpeech || !voiceoverEnabled) return;
-  generatingSpeech = true;
-  $('speech-submit').disabled = true;
-  $('close-speech').disabled = true;
-  $('speech-error').textContent = '';
-  try {
-    const result = await api('/api/videos/voiceover', {
-      method: 'POST', body: { id: speechId, title: $('speech-title').value, script: $('speech-text').value },
-    });
-    window.location.assign(`./videos#${result.id}`);
-  } catch (error) {
-    $('speech-error').textContent = error.message;
-  } finally {
-    generatingSpeech = false;
-    $('speech-submit').disabled = !voiceoverEnabled;
-    $('close-speech').disabled = false;
+function videoCard(id) {
+  const card = node('section', 'script-card chat-video');
+  card.dataset.videoId = id;
+  const heading = node('h3', '', 'Making your video');
+  heading.setAttribute('role', 'status');
+  const detail = node('p');
+  const player = node('video');
+  player.controls = true;
+  player.playsInline = true;
+  player.preload = 'metadata';
+  player.hidden = true;
+  player.setAttribute('aria-label', 'Generated video');
+  const download = node('a', 'pill-button', 'Download MP4');
+  download.download = '';
+  download.hidden = true;
+  const project = node('a', 'pill-button', 'Open video project');
+  project.href = `./videos#${id}`;
+  const retry = node('button', 'pill-button', 'Retry video');
+  retry.type = 'button';
+  retry.hidden = true;
+  const actions = node('div', 'chat-video-actions');
+  actions.append(download, project, retry);
+  card.append(heading, detail, actions, player);
+  const phaseCopy = {
+    transcribing: ['Making the voiceover', 'ElevenLabs is reading your script.'],
+    rendering: ['Making your video', 'Codex is planning and rendering the scenes.'],
+    ready: ['Your video is ready', ''],
+    upload_failed: ['The voiceover couldn’t be made', ''],
+    render_failed: ['The video couldn’t be finished', ''],
+  };
+  async function refreshVideo() {
+    if (!card.isConnected) return;
+    try {
+      const video = await api(`/api/videos/${id}`);
+      const version = video.versions?.at(-1);
+      const busy = ['transcribing', 'rendering'].includes(video.phase);
+      const failed = !version && ['upload_failed', 'render_failed'].includes(video.phase);
+      const [label, progress] = phaseCopy[video.phase] || ['Open the video project to continue', ''];
+      heading.textContent = label;
+      detail.textContent = video.error || progress;
+      player.hidden = download.hidden = !version;
+      retry.hidden = !failed;
+      if (version) {
+        const url = `./api/videos/${id}/media?version=${version.id}`;
+        if (player.getAttribute('src') !== url) player.src = url;
+        download.href = url + '&download=1';
+      }
+      project.textContent = version ? 'Request changes' : 'Open video project';
+      if (busy) setTimeout(refreshVideo, 2200);
+    } catch (error) {
+      detail.textContent = error.message;
+      if (card.isConnected) setTimeout(refreshVideo, 5000);
+    }
   }
-});
+  retry.addEventListener('click', async () => {
+    retry.disabled = true;
+    try {
+      await api(`/api/videos/${id}/retry`, { method: 'POST', body: {} });
+      await refreshVideo();
+    } catch (error) { detail.textContent = error.message; }
+    finally { retry.disabled = false; }
+  });
+  queueMicrotask(refreshVideo);
+  return card;
+}
 
 function renderGallery() {
   const media = state.active?.media || [];
@@ -286,11 +319,11 @@ function renderControls() {
   $('job-error').textContent = latest?.error || '';
   const navigating = state.sending || state.uploading || state.navigating;
   $('send-button').disabled = Boolean(job || navigating || !$('prompt').value.trim());
-  $('upload-button').disabled = navigating;
+  $('upload-button').disabled = navigating || state.mode === 'script';
   $('new-chat').disabled = navigating;
   for (const button of $('chat-list').querySelectorAll('button')) button.disabled = navigating;
   $('composer-hint').textContent = state.mode === 'script' && !state.runtime?.ready && !state.runtime?.mock
-    ? 'Connect ChatGPT in Video studio if you haven’t set it up yet.' : state.uploading ? 'Uploading your reference…' : state.runtime?.mock ? 'Mock mode · previews only, no AI usage.' : state.mode === 'script' ? 'Draft a script, ask for edits, then make the voiceover.' : 'Reference images welcome. PNG, JPEG or WebP.';
+    ? 'Connect ChatGPT in Video studio if you haven’t set it up yet.' : state.uploading ? 'Uploading your reference…' : state.runtime?.mock ? 'Mock mode · previews only, no AI usage.' : state.mode === 'script' ? 'Send the words you want spoken. The video will appear here.' : 'Reference images welcome. PNG, JPEG or WebP.';
 }
 
 function renderStatus() {
@@ -314,7 +347,7 @@ function setMode(mode) {
     $(`mode-${value}`).classList.toggle('selected', mode === value);
     $(`mode-${value}`).setAttribute('aria-pressed', String(mode === value));
   }
-  $('prompt').placeholder = mode === 'generate' ? 'Describe the image you want to make…' : mode === 'script' ? 'What should your video be about?' : 'What are we creating today?';
+  $('prompt').placeholder = mode === 'generate' ? 'Describe the image you want to make…' : mode === 'script' ? 'Paste the script you want turned into a video…' : 'What are we creating today?';
   rememberDraft();
   renderControls();
 }
@@ -398,7 +431,15 @@ $('composer').addEventListener('submit', async event => {
       await api(`/api/chats/${state.active.id}`, { method: 'PATCH', body: { title: [...text].slice(0, 60).join('').replace(/[\r\n\t]/g, ' ') } });
     }
     const id = state.active.id;
-    await api(`/api/chats/${id}/messages`, { method: 'POST', body: { text, mode, media_ids: refs } });
+    if (mode === 'script') {
+      if (lastVideoRequest?.chat !== id || lastVideoRequest.text !== text) {
+        lastVideoRequest = { chat: id, text, id: crypto.randomUUID() };
+      }
+      await api(`/api/chats/${id}/videos`, { method: 'POST', body: { id: lastVideoRequest.id, text } });
+      lastVideoRequest = null;
+    } else {
+      await api(`/api/chats/${id}/messages`, { method: 'POST', body: { text, mode, media_ids: refs } });
+    }
     $('prompt').value = ''; state.refs = []; state.drafts.delete(id);
     await refreshAll();
   } catch (error) { toast(error.message); }

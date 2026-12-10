@@ -107,6 +107,7 @@ impl Queue {
                 }
                 chat.messages.push(Message {
                     script: None,
+                    video_id: None,
                     id: message_id,
                     role: "user".into(),
                     text,
@@ -353,6 +354,7 @@ async fn run(
         .update(&chat.id, |chat| {
             chat.messages.push(Message {
                 script: None,
+                video_id: None,
                 id: assistant_id.clone(),
                 role: "assistant".into(),
                 text: String::new(),
@@ -646,6 +648,7 @@ async fn mock_run(
         .update(&work.chat_id, |chat| {
             chat.messages.push(Message {
                 script: None,
+                video_id: None,
                 id: id.clone(),
                 role: "assistant".into(),
                 text: String::new(),
@@ -776,6 +779,7 @@ mod tests {
                 .update(&chat.id, |chat| {
                     chat.messages.push(Message {
                         script: None,
+                        video_id: None,
                         id: message_id.clone(),
                         role: "user".into(),
                         text: "Generate a graphic".into(),
