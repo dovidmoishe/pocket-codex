@@ -88,3 +88,5 @@
   .cut-preview { width: min(100%, 305px); }
 }
 .video-main #new-video { flex-shrink: 0; white-space: nowrap; }
+
+.voiceover-download { display: inline-flex; margin-top: 8px; }

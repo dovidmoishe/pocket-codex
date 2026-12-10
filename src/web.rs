@@ -73,13 +73,7 @@ pub fn router(app: App) -> Router {
         .merge(video::public_routes(video_enabled))
         .route(
             "/",
-            get(move || async move {
-                Html(if video_enabled {
-                    include_str!("../public/videos.html")
-                } else {
-                    include_str!("../public/index.html")
-                })
-            }),
+            get(|| async { Html(include_str!("../public/index.html")) }),
         )
         .route(
             "/graphics",
@@ -249,7 +243,7 @@ async fn logout(State(app): State<App>, headers: HeaderMap) -> Response {
 
 async fn status(State(app): State<App>) -> Json<Value> {
     Json(
-        json!({"version":env!("CARGO_PKG_VERSION"), "runtime":*app.queue.status.read().await, "video":app.config.video_worker.is_some()}),
+        json!({"version":env!("CARGO_PKG_VERSION"), "runtime":*app.queue.status.read().await, "video":app.config.video_worker.is_some(), "voiceover":video::speech_enabled(&app.config, &app.store.root)}),
     )
 }
 
@@ -320,7 +314,7 @@ async fn send_message(
     if text.is_empty() || text.len() > 16_000 {
         return Err(ApiError::bad("Write a message between 1 and 16,000 bytes."));
     }
-    if !["chat", "generate"].contains(&body.mode.as_str()) {
+    if !["chat", "generate", "script"].contains(&body.mode.as_str()) {
         return Err(ApiError::bad("Unknown message mode."));
     }
     if body.media_ids.len() > 5 {

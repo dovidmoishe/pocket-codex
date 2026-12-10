@@ -63,6 +63,7 @@
             <p id="phase-detail" role="status">We’ll transcribe your recording so you can check the words.</p>
           </header>
           <form id="upload-form">
+            <p><a href="./">Draft a script and make a voiceover in chat</a></p>
             <label for="voiceover">Choose an audio file</label>
             <input id="voiceover" type="file" name="voiceover" accept="audio/*,.m4a,.mp3,.wav,.ogg,.flac,.webm" required aria-describedby="audio-limit">
             <p id="audio-limit" class="field-note">Up to 3 minutes and 30 MB.</p>
@@ -77,9 +78,10 @@
           </form>
 
           <form id="review-form" hidden>
-            <label for="recording">Listen to the recording</label>
+            <label for="recording">Listen to the voiceover</label>
             <audio id="recording" controls preload="metadata"></audio>
-            <div class="transcript-header"><h3>Check the captions</h3><p>Correct any words we misheard. Your recording sets the timing.</p></div>
+            <a id="download-voiceover" class="pill-button voiceover-download" download>Download voiceover</a>
+            <div class="transcript-header"><h3>Check the captions</h3><p>Correct any words we misheard. Your voiceover sets the timing.</p></div>
             <div id="captions"></div>
             <label for="approved-script">Script for the visuals</label>
             <p class="field-note">Use your transcript or your agreed script. To change what’s spoken, upload a new recording.</p>

@@ -4,7 +4,8 @@
 const $ = id => document.getElementById(id);
 const state = { chats: [], active: null, mode: 'chat', refs: [], stream: null, runtime: null,
   sending: false, uploading: false, navigating: false, online: false, drafts: new Map(), live: new Map(), preview: null };
-let toastTimer, refreshTimer;
+let toastTimer, refreshTimer, speechId;
+let videoEnabled = false, voiceoverEnabled = false, generatingSpeech = false;
 
 function node(tag, className, text) {
   const el = document.createElement(tag);
@@ -53,7 +54,15 @@ async function openDesk() {
 
 async function refreshAll() {
   const [chats, status] = await Promise.all([api('/api/chats'), api('/api/status')]);
-  $('video-desk-link').hidden = !status.video;
+  const firstVideoStatus = status.video && !videoEnabled;
+  videoEnabled = Boolean(status.video);
+  voiceoverEnabled = Boolean(status.voiceover);
+  $('video-desk-link').hidden = !videoEnabled;
+  $('mode-script').hidden = !videoEnabled;
+  $('script-starter').hidden = !videoEnabled;
+  $('styles-starter').hidden = videoEnabled;
+  if (videoEnabled) $('welcome-description').textContent = 'Draft a script, then turn it into a voiceover and an illustrated video.';
+  if (firstVideoStatus) setMode('script');
   state.chats = chats; state.runtime = status.runtime;
   renderSidebar(); renderStatus();
   if (state.active) await refreshActive();
@@ -92,7 +101,7 @@ async function selectChat(id) {
     state.active = chat;
     const draft = state.drafts.get(id);
     $('prompt').value = draft?.text || ''; state.refs = draft?.refs || [];
-    setMode(draft?.mode || 'chat');
+    setMode(draft?.mode || (videoEnabled ? 'script' : 'chat'));
     render();
     $('sidebar').classList.remove('open'); $('menu-button').setAttribute('aria-expanded', 'false');
   } finally { state.navigating = false; renderControls(); }
@@ -103,7 +112,7 @@ async function newChat() {
   state.navigating = true; renderControls();
   try {
     const chat = await api('/api/chats', { method: 'POST', body: { title: 'Untitled project' } });
-    state.active = chat; state.refs = []; $('prompt').value = ''; setMode('chat');
+    state.active = chat; state.refs = []; $('prompt').value = ''; setMode(videoEnabled ? 'script' : 'chat');
     state.chats.unshift({ id: chat.id, title: chat.title, preview: '', updated_at: chat.updated_at });
     render(); $('prompt').focus();
     $('sidebar').classList.remove('open'); $('menu-button').setAttribute('aria-expanded', 'false');
@@ -175,6 +184,15 @@ function renderMessages() {
     const copy = node('div', 'message-copy');
     renderText(copy, message.text || (busyJob() ? 'Thinking…' : ''));
     body.append(heading, copy);
+    if (message.script) {
+      const card = node('section', 'script-card');
+      card.append(node('h3', '', 'Voiceover script'), node('p', 'script-copy', message.script));
+      const button = node('button', 'pill-button', 'Make voiceover');
+      button.type = 'button';
+      button.addEventListener('click', () => openSpeech(message.script));
+      card.append(button);
+      body.append(card);
+    }
     if (message.media_ids.length) {
       const images = node('div', 'message-images');
       for (const id of message.media_ids) {
@@ -189,6 +207,42 @@ function renderMessages() {
   }
   list.scrollTop = nearBottom ? list.scrollHeight : previousTop;
 }
+
+function openSpeech(script) {
+  speechId = crypto.randomUUID();
+  $('speech-title').value = state.active?.title || 'Untitled video';
+  $('speech-text').value = script;
+  $('speech-error').textContent = voiceoverEnabled ? '' : 'ElevenLabs voiceover is awaiting setup.';
+  $('speech-submit').disabled = !voiceoverEnabled || generatingSpeech;
+  $('speech-dialog').showModal();
+}
+
+$('close-speech').addEventListener('click', () => {
+  if (!generatingSpeech) $('speech-dialog').close();
+});
+$('speech-dialog').addEventListener('cancel', event => {
+  if (generatingSpeech) event.preventDefault();
+});
+$('speech-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (generatingSpeech || !voiceoverEnabled) return;
+  generatingSpeech = true;
+  $('speech-submit').disabled = true;
+  $('close-speech').disabled = true;
+  $('speech-error').textContent = '';
+  try {
+    const result = await api('/api/videos/voiceover', {
+      method: 'POST', body: { id: speechId, title: $('speech-title').value, script: $('speech-text').value },
+    });
+    window.location.assign(`./videos#${result.id}`);
+  } catch (error) {
+    $('speech-error').textContent = error.message;
+  } finally {
+    generatingSpeech = false;
+    $('speech-submit').disabled = !voiceoverEnabled;
+    $('close-speech').disabled = false;
+  }
+});
 
 function renderGallery() {
   const media = state.active?.media || [];
@@ -235,17 +289,18 @@ function renderControls() {
   $('upload-button').disabled = navigating;
   $('new-chat').disabled = navigating;
   for (const button of $('chat-list').querySelectorAll('button')) button.disabled = navigating;
-  $('composer-hint').textContent = state.uploading ? 'Uploading your reference…' : state.runtime?.mock ? 'Mock mode · previews only, no AI usage.' : 'Reference images welcome. PNG, JPEG or WebP.';
+  $('composer-hint').textContent = state.mode === 'script' && !state.runtime?.ready && !state.runtime?.mock
+    ? 'Connect ChatGPT in Video studio if you haven’t set it up yet.' : state.uploading ? 'Uploading your reference…' : state.runtime?.mock ? 'Mock mode · previews only, no AI usage.' : state.mode === 'script' ? 'Draft a script, ask for edits, then make the voiceover.' : 'Reference images welcome. PNG, JPEG or WebP.';
 }
 
 function renderStatus() {
   const runtime = state.runtime;
   const ready = state.online && runtime?.ready;
   $('status-dot').className = `status-dot ${ready ? 'ready' : 'error'}`;
-  $('status-label').textContent = !state.online ? 'Reconnecting' : runtime?.mock ? 'Mock mode' : runtime?.ready ? 'Laptop ready' : 'Needs attention';
+  $('status-label').textContent = !state.online ? 'Reconnecting' : runtime?.mock ? 'Mock mode' : runtime?.ready ? 'Connected' : 'Needs attention';
   $('status-detail').textContent = runtime?.mock
     ? 'Mock mode is active. Chat replies and images are fixtures so you can explore the UI without using Codex.'
-    : runtime?.error || (runtime?.ready ? `Codex is connected.${runtime.image_generation === false ? ' Your provider reports image generation unavailable.' : runtime.image_generation === true ? ' Image generation is available.' : ' Image-generation access will be checked when you try it.'}` : 'Connecting to Codex on the laptop…');
+    : runtime?.error || (runtime?.ready ? `Codex is connected.${runtime.image_generation === false ? ' Your provider reports image generation unavailable.' : runtime.image_generation === true ? ' Image generation is available.' : ' Image-generation access will be checked when you try it.'}` : 'Connecting to Codex…');
 }
 
 function render() {
@@ -255,12 +310,13 @@ function render() {
 
 function setMode(mode) {
   state.mode = mode;
-  for (const value of ['chat', 'generate']) {
+  for (const value of ['chat', 'generate', 'script']) {
     $(`mode-${value}`).classList.toggle('selected', mode === value);
     $(`mode-${value}`).setAttribute('aria-pressed', String(mode === value));
   }
-  $('prompt').placeholder = mode === 'generate' ? 'Describe the image you want to make…' : 'What are we creating today?';
+  $('prompt').placeholder = mode === 'generate' ? 'Describe the image you want to make…' : mode === 'script' ? 'What should your video be about?' : 'What are we creating today?';
   rememberDraft();
+  renderControls();
 }
 
 function attachExisting(media) {
@@ -319,6 +375,7 @@ $('logout').addEventListener('click', async () => {
   catch (error) { toast(error.message); }
 });
 $('new-chat').addEventListener('click', () => newChat().catch(error => toast(error.message)));
+$('mode-script').addEventListener('click', () => setMode('script'));
 $('mode-chat').addEventListener('click', () => setMode('chat'));
 $('mode-generate').addEventListener('click', () => setMode('generate'));
 $('prompt').addEventListener('input', () => { rememberDraft(); renderControls(); });

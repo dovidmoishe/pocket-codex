@@ -10,3 +10,5 @@ Thumbs.db
 /data
 .access-key
 .server.lock
+
+.elevenlabs.json

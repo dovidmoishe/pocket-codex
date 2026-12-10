@@ -1,11 +1,17 @@
 """Creative Desk's local speech recognition and deterministic video renderer."""
 import argparse
+import base64
+import math
+import os
+import re
 import json
 import random
 import subprocess
 import textwrap
 import wave
 from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -66,6 +72,82 @@ def transcribe(mock):
     if not cues:
         raise ValueError("No speech detected.")
     Path("transcript.json").write_text(json.dumps(cues, ensure_ascii=False))
+
+
+def speech_cues(alignment, duration):
+    chars = alignment["characters"]
+    starts = alignment["character_start_times_seconds"]
+    ends = alignment["character_end_times_seconds"]
+    if not (len(chars) == len(starts) == len(ends)) or any(
+        not isinstance(c, str) or len(c) != 1 for c in chars
+    ):
+        raise ValueError("Invalid ElevenLabs speech alignment.")
+    prior = 0
+    for start, end in zip(starts, ends):
+        if not math.isfinite(start) or not math.isfinite(end) or start < prior or end < start:
+            raise ValueError("Invalid ElevenLabs speech timing.")
+        prior = start
+    from types import SimpleNamespace
+
+    cues, words = [], []
+    for match in re.finditer(r"\S+", "".join(chars)):
+        start, end = starts[match.start()], ends[match.end() - 1]
+        if words and (len(words) >= 8 or end - words[0].start > 3.5):
+            add_cue(cues, words, duration)
+            words = []
+        words.append(SimpleNamespace(word=" " + match.group(), start=start, end=end))
+    add_cue(cues, words, duration)
+    if not cues:
+        raise ValueError("ElevenLabs returned no usable speech timing.")
+    return cues
+
+
+class DirectRequest(HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        return None
+
+
+def synthesize(mock):
+    output = Path("transcript.json")
+    if output.is_file() and Path("narration.wav").is_file():
+        return
+    text = json.loads(Path("project.json").read_text())["script"]
+    cached = Path("speech-response.json")
+    if mock:
+        ffmpeg("-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono", "-t", "5", "narration.wav")
+        cues = [{"start": 0, "end": 5, "text": " ".join(text.split())[:160]}]
+    else:
+        if not cached.is_file():
+            config = json.loads(Path(os.environ["POCKET_SPEECH_CONFIG"]).read_text())
+            voice = config["voice_id"]
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", voice):
+                raise ValueError("Invalid ElevenLabs voice ID.")
+            url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice}/with-timestamps?output_format=mp3_44100_128"
+            request = Request(url, data=json.dumps({"text": text, "model_id": "eleven_multilingual_v2"}).encode(),
+                              headers={"xi-api-key": config["api_key"], "Content-Type": "application/json"})
+            del config
+            try:
+                with build_opener(DirectRequest()).open(request, timeout=75) as response:
+                    raw = response.read(12 * 1024 * 1024 + 1)
+            except HTTPError as error:
+                raise ValueError(f"ElevenLabs returned HTTP {error.code}.") from None
+            if len(raw) > 12 * 1024 * 1024:
+                raise ValueError("ElevenLabs response exceeded the voiceover size limit.")
+            tmp = cached.with_suffix(".tmp")
+            tmp.write_bytes(raw)
+            tmp.replace(cached)
+        result = json.loads(cached.read_bytes())
+        Path("voiceover").write_bytes(base64.b64decode(result["audio_base64"], validate=True))
+        ffmpeg("-f", "mp3", "-i", "voiceover", "-map", "0:a:0", "-ac", "1", "-ar", "24000",
+               "-threads", "1", "-t", "181", "narration.wav")
+        duration = narration_seconds()
+        if not 0 < duration <= 180:
+            raise ValueError("Shorten your script so the narration fits in three minutes.")
+        cues = speech_cues(result.get("alignment") or result["normalized_alignment"], duration)
+    tmp = output.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cues, ensure_ascii=False))
+    tmp.replace(output)
+    cached.unlink(missing_ok=True)
 
 
 def add_cue(cues, words, duration):
@@ -224,10 +306,12 @@ def render():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("stage", choices=("transcribe", "render"))
+    parser.add_argument("stage", choices=("transcribe", "synthesize", "render"))
     parser.add_argument("--mock", action="store_true")
     args = parser.parse_args()
     if args.stage == "transcribe":
         transcribe(args.mock)
+    elif args.stage == "synthesize":
+        synthesize(args.mock)
     else:
         render()

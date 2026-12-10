@@ -81,6 +81,8 @@ struct Video {
     #[serde(default)]
     direction: String,
     #[serde(default)]
+    synthetic: bool,
+    #[serde(default)]
     versions: Vec<Version>,
     #[serde(default)]
     revision: Option<Revision>,
@@ -264,6 +266,15 @@ impl Desk {
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
             .kill_on_drop(true);
+        if stage == "synthesize" {
+            worker.env(
+                "POCKET_SPEECH_CONFIG",
+                self.root
+                    .parent()
+                    .context("missing data directory")?
+                    .join(".elevenlabs.json"),
+            );
+        }
         if self.config.mock {
             worker.arg("--mock");
         }
@@ -279,7 +290,15 @@ impl Desk {
 
     async fn transcribe(&self, video: &mut Video) -> Result<()> {
         let dir = self.directory(video.id);
-        self.run_worker(&dir, "transcribe").await?;
+        self.run_worker(
+            &dir,
+            if video.synthetic {
+                "synthesize"
+            } else {
+                "transcribe"
+            },
+        )
+        .await?;
         video.cues = serde_json::from_slice(&std::fs::read(dir.join("transcript.json"))?)?;
         ensure!(!video.cues.is_empty(), "no speech detected");
         video.phase = Phase::Review;
@@ -417,7 +436,9 @@ impl Desk {
                 } else {
                     Phase::RenderFailed
                 };
-                video.error = Some(if transcription {
+                video.error = Some(if transcription && video.synthetic {
+                    "ElevenLabs could not prepare this voiceover. Try again or use a shorter script.".into()
+                } else if transcription {
                     "Could not transcribe this voiceover. Try again or upload a recording with clear speech, up to three minutes long.".into()
                 } else {
                     error.to_string()
@@ -477,6 +498,7 @@ pub(crate) fn private_routes(desk: Desk) -> Router<App> {
                 .post(create)
                 .layer(DefaultBodyLimit::max(MAX_UPLOAD + 64 * 1024)),
         )
+        .route("/api/videos/voiceover", post(synthesize))
         .route("/api/videos/{id}", get(read))
         .route("/api/videos/{id}/transcribe", post(retry))
         .route("/api/videos/{id}/render", post(approve))
@@ -535,6 +557,7 @@ async fn connect(State(desk): State<Desk>, headers: HeaderMap) -> Result<Json<Va
 
 #[derive(Serialize)]
 struct Summary {
+    synthetic: bool,
     id: Uuid,
     title: String,
     created: u64,
@@ -553,6 +576,7 @@ async fn list(State(desk): State<Desk>) -> Result<Json<Vec<Summary>>, ApiError> 
                 && let Ok(v) = desk.load(id, !desk.busy())
             {
                 projects.push(Summary {
+                    synthetic: v.synthetic,
                     id,
                     title: v.title,
                     created: v.created,
@@ -635,6 +659,7 @@ async fn create(State(desk): State<Desk>, mut form: Multipart) -> Result<Json<Va
         created: crate::model::now(),
         phase: Phase::Transcribing,
         direction: String::new(),
+        synthetic: false,
         versions: Vec::new(),
         revision: None,
         cues: Vec::new(),
@@ -648,6 +673,76 @@ async fn create(State(desk): State<Desk>, mut form: Multipart) -> Result<Json<Va
     std::fs::rename(staging.path(), desk.directory(id)).map_err(anyhow::Error::from)?;
     desk.launch(video, guard);
     Ok(Json(json!({"id":id})))
+}
+
+pub(crate) fn speech_enabled(config: &Config, data: &FilePath) -> bool {
+    config.video_worker.is_some() && (config.mock || data.join(".elevenlabs.json").is_file())
+}
+
+#[derive(Deserialize)]
+struct VoiceoverRequest {
+    id: Uuid,
+    title: String,
+    script: String,
+}
+
+async fn synthesize(
+    State(desk): State<Desk>,
+    Json(body): Json<VoiceoverRequest>,
+) -> Result<Json<Value>, ApiError> {
+    desk.enabled()?;
+    let data = desk.root.parent().context("missing data directory")?;
+    if !speech_enabled(&desk.config, data) {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "ElevenLabs voiceover is awaiting setup.".into(),
+        ));
+    }
+    let title = body.title.trim();
+    let script = body.script.trim();
+    if title.is_empty()
+        || title.chars().count() > 100
+        || title.chars().any(char::is_control)
+        || script.is_empty()
+        || script.chars().count() > 3500
+    {
+        return Err(ApiError::bad(
+            "Enter a title and a spoken script of up to 3,500 characters.",
+        ));
+    }
+    if let Ok(existing) = desk.load(body.id, !desk.busy()) {
+        return if existing.synthetic {
+            Ok(Json(json!({"id":body.id})))
+        } else {
+            Err(ApiError::bad("Choose a new project ID."))
+        };
+    }
+    let guard = desk.reserve()?;
+    if desk.directory(body.id).exists() {
+        return Err(ApiError::bad("Choose a new project ID."));
+    }
+    std::fs::create_dir_all(&desk.root).map_err(anyhow::Error::from)?;
+    let staging = tempfile::tempdir_in(&desk.root).map_err(anyhow::Error::from)?;
+    let video = Video {
+        id: body.id,
+        title: title.into(),
+        created: crate::model::now(),
+        phase: Phase::Transcribing,
+        direction: String::new(),
+        synthetic: true,
+        versions: Vec::new(),
+        revision: None,
+        cues: Vec::new(),
+        script: script.into(),
+        error: None,
+    };
+    atomic_write(
+        &staging.path().join("project.json"),
+        &serde_json::to_vec(&video).map_err(anyhow::Error::from)?,
+    )?;
+    std::fs::rename(staging.path(), desk.directory(body.id)).map_err(anyhow::Error::from)?;
+    desk.launch(video, guard);
+    Ok(Json(json!({"id":body.id})))
 }
 
 async fn retry(State(desk): State<Desk>, Path(id): Path<Uuid>) -> Result<Json<Value>, ApiError> {

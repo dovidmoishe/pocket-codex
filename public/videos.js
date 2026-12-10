@@ -133,7 +133,7 @@ function projectsList(projects) {
     button.setAttribute('aria-current', String(project.id === activeId));
     button.textContent = project.title;
     const status = document.createElement('span');
-    status.textContent = phaseNames[project.phase];
+    status.textContent = project.synthetic && project.phase === 'transcribing' ? 'Making voiceover' : phaseNames[project.phase];
     button.append(status);
     button.addEventListener('click', () => openProject(project.id));
     return button;
@@ -147,7 +147,9 @@ function editor(project) {
   scriptFollowsCaptions = !project.script;
   el('approved-script').value = project.script || project.cues.map(cue => cue.text).join(' ');
   el('visual-direction').value = project.direction || '';
-  el('recording').src = `./api/videos/${project.id}/media?audio=1`;
+  const audio = `./api/videos/${project.id}/media?audio=1`;
+  el('recording').src = audio;
+  el('download-voiceover').href = audio + '&download=1';
   el('captions').replaceChildren(...project.cues.map((cue, i) => {
     const group = document.createElement('div');
     group.className = 'timed-caption';
@@ -186,7 +188,8 @@ function showProject(project) {
   el('project-heading').textContent = project.title;
   step(({ review: 'review', render_failed: 'review', rendering: 'video', ready: 'video' })[project.phase] || 'upload');
   el('phase-detail').textContent = ({
-    transcribing: 'Finding the words and timing in your recording. You can come back to this project later.',
+    transcribing: project.synthetic ? 'ElevenLabs is making your voiceover and timing its captions.'
+      : 'Finding the words and timing in your recording. You can come back to this project later.',
     review: 'Listen back, fix the captions, then approve the script.',
     rendering: 'Making your illustrations and timing them to the recording.',
     ready: 'Watch your video, download it, or ask for changes.',
@@ -202,6 +205,7 @@ function showProject(project) {
     el('recording').load();
   }
   el('retry').hidden = project.phase !== 'upload_failed';
+  el('retry').textContent = project.synthetic ? 'Retry voiceover' : 'Retry transcription';
   el('result').hidden = !hasCuts;
   if (hasCuts) {
     const cuts = project.versions;
@@ -277,6 +281,8 @@ async function start() {
   onboardingLayout();
   newVideo(false);
   await refresh();
+  const project = window.location.hash.slice(1);
+  if (/^[a-f0-9-]{36}$/i.test(project)) await openProject(project);
 }
 
 el('unlock-form').addEventListener('submit', async event => {

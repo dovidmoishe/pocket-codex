@@ -1578,3 +1578,14 @@ button,a { transition:background-color var(--duration-quick) ease-out,color var(
     scroll-behavior:auto!important
   }
 }
+
+.script-card { margin: 12px 0 2px; padding: 14px 16px; background: #eef3e8; border: 1px solid #d4e0d0; border-radius: 12px; overflow-wrap: anywhere; }
+.script-card h3 { margin: 0 0 7px; font-size: .9rem; }
+.script-card .script-copy { margin: 0 0 12px; white-space: pre-wrap; }
+.speech-dialog { width: min(540px, calc(100% - 24px)); }
+.speech-dialog form { display: grid; gap: 8px; padding: 15px 20px 20px; }
+.speech-dialog input, .speech-dialog textarea { width: 100%; padding: 9px 11px; border: 1px solid #c9d3c5; border-radius: 8px; color: inherit; background: #fff; }
+.speech-dialog textarea { resize: vertical; max-height: 42dvh; }
+.speech-dialog form p { margin: 2px 0; }
+.speech-dialog .speech-error { color: #9b372c; }
+.speech-error:empty { display: none; }

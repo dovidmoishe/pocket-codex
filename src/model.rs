@@ -55,6 +55,8 @@ impl Chat {
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Message {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
     pub id: String,
     pub role: String,
     pub text: String,
